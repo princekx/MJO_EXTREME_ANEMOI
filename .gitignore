@@ -1,0 +1,79 @@
+# ===========================================================================
+# .gitignore — MJO Extreme Anemoi project
+# ===========================================================================
+
+# ---- Large data files (never commit raw or processed data) ----
+data/
+*.zarr
+*.grib
+*.nc
+*.netcdf
+*.npz
+*.npy
+*.pt
+*.pth
+*.ckpt
+*.pkl
+
+# ---- Experiment / training outputs ----
+experiments/
+eval_results/
+wandb/
+mlruns/
+lightning_logs/
+outputs/
+multirun/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- Virtual environments ----
+.venv/
+venv/
+env/
+ENV/
+.env
+
+# ---- CDS API credentials — NEVER commit ----
+.cdsapirc
+**/.cdsapirc
+
+# ---- Jupyter notebooks checkpoints ----
+.ipynb_checkpoints/
+*.ipynb
+
+# ---- IDEs ----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- Tensorboard logs ----
+runs/
+tblog/
+
+# ---- Hydra outputs ----
+.hydra/

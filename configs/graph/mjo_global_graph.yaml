@@ -1,0 +1,87 @@
+# ===========================================================================
+# Anemoi-Graphs Recipe: Global Graph for MJO Forecasting
+# ===========================================================================
+# Architecture: Encoder-Processor-Decoder on a global graph.
+#   - data nodes  : 1-degree ERA5 lat-lon grid (from dataset)
+#   - hidden nodes: Triangular refined icosahedron at resolution 5
+#                   (~1.8° spacing, ~20480 nodes) — a good trade-off
+#                   between resolution and compute cost.
+# ===========================================================================
+
+nodes:
+  # -------------------------------------------------------------------------
+  # Data nodes — taken directly from the anemoi dataset lat/lon coordinates
+  # -------------------------------------------------------------------------
+  data:
+    node_builder:
+      _target_: anemoi.graphs.nodes.ZarrDatasetNodes
+      dataset: ${hardware.paths.graph_dataset}   # set in training config
+    attributes:
+      # Area weighting for the loss function (larger area = higher weight)
+      area_weight:
+        _target_: anemoi.graphs.nodes.attributes.AreaWeights
+        norm: "unit-max"
+
+  # -------------------------------------------------------------------------
+  # Hidden (latent) nodes — icosahedron mesh
+  # Refinement level 5 → ~20480 nodes, spacing ~1.8°
+  # This gives the processor a denser internal representation than the input.
+  # Increase to level 6 (~81920 nodes) for higher fidelity (more memory).
+  # -------------------------------------------------------------------------
+  hidden:
+    node_builder:
+      _target_: anemoi.graphs.nodes.TriRefinedIcosahedronNodes
+      resolution: 5
+    attributes:
+      area_weight:
+        _target_: anemoi.graphs.nodes.attributes.AreaWeights
+        norm: "unit-max"
+
+# ---------------------------------------------------------------------------
+# Edges
+# ---------------------------------------------------------------------------
+edges:
+  # ----- Encoder: data → hidden (cut-off radius) -----
+  - source_name: data
+    target_name: hidden
+    edge_builders:
+      - _target_: anemoi.graphs.edges.CutOffEdges
+        cutoff_factor: 0.7    # ~0.7 * inter-node spacing of hidden mesh
+    attributes:
+      # Edge length (normalised) — used as edge feature by the model
+      edge_length:
+        _target_: anemoi.graphs.edges.attributes.EdgeLength
+        norm: "unit-max"
+      # Edge direction (sin/cos of azimuth) — spatial bias signal
+      edge_dirs:
+        _target_: anemoi.graphs.edges.attributes.EdgeDirection
+        norm: "unit-vector"
+
+  # ----- Processor: hidden → hidden (multi-scale) -----
+  - source_name: hidden
+    target_name: hidden
+    edge_builders:
+      - _target_: anemoi.graphs.edges.MultiScaleEdges
+        x_hops: 1     # neighbours up to 1 hop on base icosahedron
+    attributes:
+      edge_length:
+        _target_: anemoi.graphs.edges.attributes.EdgeLength
+        norm: "unit-max"
+      edge_dirs:
+        _target_: anemoi.graphs.edges.attributes.EdgeDirection
+        norm: "unit-vector"
+
+  # ----- Decoder: hidden → data (K-NN) -----
+  - source_name: hidden
+    target_name: data
+    edge_builders:
+      - _target_: anemoi.graphs.edges.KNNEdges
+        num_nearest_neighbours: 3
+    attributes:
+      edge_length:
+        _target_: anemoi.graphs.edges.attributes.EdgeLength
+        norm: "unit-max"
+      edge_dirs:
+        _target_: anemoi.graphs.edges.attributes.EdgeDirection
+        norm: "unit-vector"
+# ===========================================================================

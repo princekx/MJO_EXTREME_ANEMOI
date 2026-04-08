@@ -1,0 +1,232 @@
+# ===========================================================================
+# Anemoi-Training Configuration: MJO Forecasting Model
+# ===========================================================================
+# Architecture : AnemoiModelEncProcDec (Graph Transformer EPD)
+# Task         : Deterministic autoregressive forecast, 1-day step
+# Variables    : OLR, u200, v200, u850, v850 (prognostic)
+#               lsm, cos/sin lat/lon (forcing)
+# Rollout      : up to 20 steps (= 20-day lead time)
+# ===========================================================================
+
+defaults:
+  - _self_
+
+# ---------------------------------------------------------------------------
+# Hardware / Paths
+# ---------------------------------------------------------------------------
+hardware:
+  paths:
+    # !! UPDATE THESE TO YOUR ACTUAL PATHS !!
+    output: /home/prince/ML_projects/mjo_extreme_anemoi/experiments/mjo_gnn_v1
+
+    # Path to the bandpass-filtered zarr dataset (created by bandpass_filter.py)
+    graph_dataset: /home/prince/ML_projects/mjo_extreme_anemoi/data/era5_mjo_filtered.zarr
+
+    # Path to the pre-built graph (created by anemoi-graphs create)
+    graph: /home/prince/ML_projects/mjo_extreme_anemoi/data/mjo_global_graph.pt
+
+  num_gpus_per_node: 1
+  num_nodes: 1
+  num_gpus_per_model: 1
+
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+data:
+  frequency: "24h"      # 1-day timestep (matches dataset frequency)
+  timestep: "24h"       # model timestep = 24 hours (1 day per autoregressive step)
+
+  datasets:
+    mjo_era5_filtered:
+      # Path to the bandpass-filtered zarr dataset
+      dataset: ${hardware.paths.graph_dataset}
+
+      # Data routing:
+      #   forcing    → input-only (static or external)
+      #   diagnostics → output-only (we never feed them back as input)
+      #   prognostic  → both input and output (all remaining variables)
+      forcings:
+        - cos_latitude     # static geographic feature
+        - sin_latitude
+        - cos_longitude
+        - sin_longitude
+        - lsm              # land-sea mask (static)
+
+      # OLR-related accumulated field: treat as diagnosed output
+      # (we predict it, but don't feed it back as input in the AR loop)
+      # If you want fully autoregressive OLR, remove it from diagnostics.
+      diagnostics: []
+
+      # Node weights for loss (area-weighted nodes from graph)
+      node_weights: area_weight
+
+# ---------------------------------------------------------------------------
+# Dataloader
+# ---------------------------------------------------------------------------
+dataloader:
+  training:
+    start: "1979-01-01"
+    end: "2015-12-31"
+    frequency: ${data.frequency}
+    batch_size: 4
+    num_workers: 4
+    limit_batches: null
+
+  validation:
+    start: "2016-01-01"
+    end: "2020-12-31"
+    frequency: ${data.frequency}
+    batch_size: 2
+    num_workers: 2
+    limit_batches: 40   # run only 40 val batches per epoch for speed
+
+  test:
+    start: "2021-01-01"
+    end: "2023-12-31"
+    frequency: ${data.frequency}
+    batch_size: 1
+    num_workers: 1
+
+# ---------------------------------------------------------------------------
+# Normalisation & Imputer
+# ---------------------------------------------------------------------------
+normaliser:
+  default: "mean-std"
+  # OLR (ttr) is accumulated: normalise differently
+  # Use "min-max" for bounded/accumulated variables
+  overrides:
+    ttr: "mean-std"
+    msl: "mean-std"
+    skt: "mean-std"
+
+imputer:
+  default:
+    _target_: anemoi.models.preprocessing.imputer.ConstantImputer
+    value: 0.0
+
+# ---------------------------------------------------------------------------
+# Model Architecture  (Encoder-Processor-Decoder)
+# ---------------------------------------------------------------------------
+model:
+  _target_: anemoi.models.models.encoder_processor_decoder.AnemoiModelEncProcDec
+
+  # Channel width of the latent representation
+  # 512 is a good starting point; increase to 768/1024 for more capacity
+  num_channels: 512
+
+  # ------ Encoder ------
+  encoder:
+    _target_: anemoi.models.layers.mapper.GraphTransformerForwardMapper
+    trainable_size: 8          # trainable edge embedding size
+    sub_graph_edge_attributes: ${model.attributes.edges}
+    num_chunks: 1
+    mlp_hidden_ratio: 4
+    num_heads: 16
+
+  # ------ Processor ------
+  # 8 transformer layers; use num_chunks=2 to save memory
+  processor:
+    _target_: anemoi.models.layers.processor.TransformerProcessor
+    num_layers: 8
+    num_chunks: 2
+
+  # ------ Decoder ------
+  decoder:
+    _target_: anemoi.models.layers.mapper.GraphTransformerBackwardMapper
+    trainable_size: 8
+    sub_graph_edge_attributes: ${model.attributes.edges}
+    num_chunks: 1
+    mlp_hidden_ratio: 4
+    num_heads: 16
+
+  # Residual connection type
+  residual:
+    _target_: anemoi.models.layers.residual.SkipConnection
+
+  # Edge attributes used by mappers (must match graph recipe)
+  attributes:
+    edges:
+      - edge_length
+      - edge_dirs
+    nodes: []
+
+# ---------------------------------------------------------------------------
+# Training
+# ---------------------------------------------------------------------------
+training:
+  run_id: "mjo_gnn_v1_stage1"      # unique ID for this run
+  fork_run_id: null                 # for transfer learning / fine-tuning
+
+  # ---- Optimiser ----
+  optimizer:
+    _target_: torch.optim.AdamW
+    lr: ${training.lr.rate}
+    weight_decay: 0.1
+    betas: [0.9, 0.95]
+
+  # ---- Learning rate schedule ----
+  lr:
+    rate: 0.0003        # base LR (scaled by GPU count internally)
+    iterations: 100000  # total iterations for cosine decay
+    min: 0.000003       # minimum LR at end of schedule
+    warmup_t: 1000      # linear warmup steps
+
+  # ---- Loss function ----
+  training_loss:
+    datasets:
+      mjo_era5_filtered:
+        _target_: anemoi.training.losses.mse.WeightedMSELoss
+
+  # ---- Loss scalers (variable weighting) ----
+  # MJO-relevant variables get higher weights:
+  #   u200, v200 (divergence) and OLR are key MJO indices
+  scalers:
+    datasets:
+      mjo_era5_filtered:
+        general_variable:
+          _target_: anemoi.training.losses.scalers.GeneralVariableLossScaler
+          weights:
+            default: 1.0
+            u_200: 2.0       # zonal wind 200 hPa — key MJO signal
+            v_200: 1.5
+            u_850: 2.0       # zonal wind 850 hPa — key MJO signal
+            v_850: 1.5
+            ttr: 3.0         # OLR — primary MJO indicator
+            msl: 0.5
+
+  # ---- Rollout schedule ----
+  # Stage 1: train 1-step only (many epochs, stabilizes the model)
+  # Stage 2: increase rollout up to 20 (20-day lead time)
+  rollout:
+    start: 1              # start at 1-step rollout
+    epoch_increment: 1    # increase by 1 step every epoch in stage 2
+    max: 20               # maximum 20-step rollout (= 20-day lead time)
+
+  max_epochs: 100
+
+  # ---- Checkpointing ----
+  save_every_n_epochs: 5
+
+# ---------------------------------------------------------------------------
+# Diagnostics / Monitoring
+# ---------------------------------------------------------------------------
+diagnostics:
+  plot:
+    enabled: true
+    frequency: 10             # plot every 10 epochs
+    sample_idx: 0
+
+  log:
+    wandb:
+      enabled: false          # set to true and configure wandb if desired
+      project: "mjo_anemoi"
+    mlflow:
+      enabled: false
+    tensorboard:
+      enabled: true
+
+# ---------------------------------------------------------------------------
+# Reproducibility
+# ---------------------------------------------------------------------------
+seed: 42
+# ===========================================================================

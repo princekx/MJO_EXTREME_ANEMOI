@@ -1,0 +1,78 @@
+# ===========================================================================
+# Anemoi-Datasets Recipe: MJO ERA5 — reads from LOCAL GRIB files
+# ===========================================================================
+# Use this recipe AFTER running:
+#     python scripts/download_era5.py --start-year 1979 --end-year 2023
+#
+# Expected GRIB layout produced by download_era5.py:
+#   data/raw/plev/era5_mjo_plev_{YYYY}.grib  (u, v @ 200 & 850 hPa)
+#   data/raw/sfc/era5_mjo_sfc_{YYYY}.grib    (ttr, msl, skt)
+#
+# Build the zarr dataset with:
+#   anemoi-datasets create \
+#       configs/dataset/mjo_era5_local.yaml \
+#       data/era5_mjo_raw.zarr
+# ===========================================================================
+
+name: era5-mjo-1deg-1979-2023-1d-v1
+description: >
+  Daily ERA5 dataset (1°×1°) for MJO forecasting.
+  Variables: OLR (ttr), u/v at 200 & 850 hPa, MSLP, skin temperature.
+  Period: 1979–2023. Built from locally downloaded GRIB files.
+attribution: ECMWF/C3S ERA5
+licence: CC-BY-4.0
+
+# ---------------------------------------------------------------------------
+# Time dimension  — daily at 12 UTC
+# ---------------------------------------------------------------------------
+dates:
+  start: '1979-01-01T12:00:00'
+  end:   '2023-12-31T12:00:00'
+  frequency: 24h
+
+# ---------------------------------------------------------------------------
+# Input — read from local GRIB files with date-pattern paths
+# ---------------------------------------------------------------------------
+input:
+  join:
+
+    # -----------------------------------------------------------------------
+    # Pressure-level fields: u & v at 200 hPa and 850 hPa
+    # File pattern: data/raw/plev/era5_mjo_plev_YYYY.grib
+    # -----------------------------------------------------------------------
+    - grib:
+        path: data/raw/plev/era5_mjo_plev_{date:strftime(%Y)}.grib
+        # Select only the two levels we need (speeds up ingestion)
+        levelist: [200, 850]
+        param: [u, v]           # eccodes short-names
+
+    # -----------------------------------------------------------------------
+    # Single-level fields: ttr (OLR), msl, skt
+    # File pattern: data/raw/sfc/era5_mjo_sfc_YYYY.grib
+    # -----------------------------------------------------------------------
+    - grib:
+        path: data/raw/sfc/era5_mjo_sfc_{date:strftime(%Y)}.grib
+        param: [ttr, msl, skt]  # eccodes short-names
+
+    # -----------------------------------------------------------------------
+    # Computed constants (geographic encodings + land-sea mask)
+    # These are generated internally by anemoi-datasets — no file needed.
+    # -----------------------------------------------------------------------
+    - constants:
+        values:
+          cos_latitude:  true
+          sin_latitude:  true
+          cos_longitude: true
+          sin_longitude: true
+          lsm:           true   # land-sea mask (static forcing)
+
+# ---------------------------------------------------------------------------
+# Variable naming
+# ---------------------------------------------------------------------------
+build:
+  variable_naming: "default"
+  # Expected output variable names:
+  #   u_200, v_200, u_850, v_850   (pressure-level winds)
+  #   ttr, msl, skt                (single-level)
+  #   cos_latitude, sin_latitude, cos_longitude, sin_longitude, lsm
+# ===========================================================================

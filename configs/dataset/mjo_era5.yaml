@@ -1,0 +1,101 @@
+# ===========================================================================
+# Anemoi-Datasets Recipe: MJO ERA5 — direct CDS API (no pre-download)
+# ===========================================================================
+# This recipe lets anemoi-datasets download ERA5 directly from the
+# Copernicus CDS during zarr creation using the `use_cdsapi_dataset` key.
+#
+# ⚠️  This is SLOWER than pre-downloading — CDS queues can be long.
+#     If you have time, use download_era5.py first, then mjo_era5_local.yaml.
+#
+# Prerequisites:
+#   pip install cdsapi
+#   ~/.cdsapirc        ← your CDS API key (https://cds.climate.copernicus.eu)
+#
+# Build command:
+#   anemoi-datasets create \
+#       configs/dataset/mjo_era5.yaml \
+#       data/era5_mjo_raw.zarr
+# ===========================================================================
+
+name: era5-mjo-1deg-1979-2023-1d-v1
+description: >
+  Daily ERA5 dataset (1°×1°) for MJO forecasting (direct CDS access).
+  Variables: OLR (ttr), u/v at 200 & 850 hPa, MSLP, skin temperature.
+  Period: 1979–2023. Temporal resolution: 1 day (12 UTC).
+attribution: ECMWF/C3S ERA5
+licence: CC-BY-4.0
+
+# ---------------------------------------------------------------------------
+# Time dimension  — daily at 12 UTC
+# ---------------------------------------------------------------------------
+dates:
+  start: '1979-01-01T12:00:00'
+  end:   '2023-12-31T12:00:00'
+  frequency: 24h
+
+# ---------------------------------------------------------------------------
+# Input — fetch directly from Copernicus CDS via cdsapi
+# ---------------------------------------------------------------------------
+# The `use_cdsapi_dataset` key switches the mars: source to use the CDS API
+# instead of ECMWF's internal MARS (required for external users).
+# ---------------------------------------------------------------------------
+input:
+  join:
+
+    # -----------------------------------------------------------------------
+    # Pressure-level winds: u & v at 200 and 850 hPa
+    # CDS dataset: reanalysis-era5-pressure-levels
+    # -----------------------------------------------------------------------
+    - mars:
+        use_cdsapi_dataset: "reanalysis-era5-pressure-levels"
+        # Standard MARS keys below are translated to CDS API parameters
+        class: ea
+        type: an
+        stream: oper
+        expver: "1"
+        levtype: pl
+        levelist: [200, 850]
+        param: [u, v]           # eccodes short-names (u-wind, v-wind)
+        grid: "1.0/1.0"
+        area: "90/-180/-90/180"
+        time: "12:00:00"
+
+    # -----------------------------------------------------------------------
+    # Single-level fields: OLR proxy, MSLP, skin temperature
+    # CDS dataset: reanalysis-era5-single-levels
+    # -----------------------------------------------------------------------
+    - mars:
+        use_cdsapi_dataset: "reanalysis-era5-single-levels"
+        class: ea
+        type: an
+        stream: oper
+        expver: "1"
+        levtype: sfc
+        param:
+          - ttr       # top_net_thermal_radiation  (OLR proxy, J m-2)
+          - msl       # mean_sea_level_pressure    (Pa)
+          - skt       # skin_temperature           (K)
+        grid: "1.0/1.0"
+        area: "90/-180/-90/180"
+        time: "12:00:00"
+
+    # -----------------------------------------------------------------------
+    # Computed constants — generated internally by anemoi-datasets
+    # -----------------------------------------------------------------------
+    - constants:
+        values:
+          cos_latitude:  true
+          sin_latitude:  true
+          cos_longitude: true
+          sin_longitude: true
+          lsm:           true
+
+# ---------------------------------------------------------------------------
+# Variable naming
+# ---------------------------------------------------------------------------
+build:
+  variable_naming: "default"
+  # Output variable names:
+  #   u_200, v_200, u_850, v_850, ttr, msl, skt
+  #   cos_latitude, sin_latitude, cos_longitude, sin_longitude, lsm
+# ===========================================================================
